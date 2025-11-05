@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% block content %}
+<section>
+	<h2>Сессия {{ session_id }}</h2>
+	<form action="/open-in-browser/{{ session_id }}" method="post" style="margin: 12px 0;">
+		<button type="submit">Открыть все страницы в браузере</button>
+	</form>
+	{% if pages %}
+	<table>
+		<thead><tr><th>Страница</th><th>Действия</th></tr></thead>
+		<tbody>
+			{% for p in pages %}
+			<tr>
+				<td><a target="_blank" href="/page/{{ session_id }}/{{ p }}">{{ p }}</a></td>
+				<td>
+					<a target="_blank" href="/page/{{ session_id }}/{{ p }}">Открыть</a>
+					|
+					<a href="/pdf/{{ session_id }}/{{ p }}">PDF</a>
+				</td>
+			</tr>
+			{% endfor %}
+		</tbody>
+	</table>
+	{% else %}
+	<p>Страницы не найдены. Возможно, в pcap нет HTTP HTML ответов.</p>
+	{% endif %}
+</section>
+{% endblock %}

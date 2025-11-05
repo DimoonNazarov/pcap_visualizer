@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% block content %}
+<section>
+    <h2>Загрузить PCAP</h2>
+    <form action="/upload" method="post" enctype="multipart/form-data">
+        <input type="file" name="file" accept=".pcap,.pcapng" required />
+        <button type="submit">Открыть</button>
+    </form>
+</section>
+
+<!-- Добавить эту секцию для удаления всех сессий -->
+{% if sessions %}
+<section>
+    <h2>Управление сессиями</h2>
+    <form action="/sessions/delete-all" method="post"
+          onsubmit="return confirm('Удалить ВСЕ сессии? Это действие нельзя отменить.');">
+        <button type="submit" class="btn-danger">🗑️ Удалить все сессии</button>
+    </form>
+</section>
+{% endif %}
+
+<section>
+    <h2>Сессии</h2>
+    {% if sessions %}
+    <ul>
+        {% for s in sessions %}
+        <li>
+            <a href="/session/{{ s }}">Сессия {{ s }}</a>
+            <!-- Форма удаления одной сессии -->
+            <form action="/session/{{ s }}/delete" method="post"
+                  style="display: inline; margin-left: 10px;"
+                  onsubmit="return confirm('Удалить сессию {{ s }}?');">
+                <button type="submit" style="color: red; border: none; background: none; cursor: pointer;">🗑️</button>
+            </form>
+        </li>
+        {% endfor %}
+    </ul>
+    {% else %}
+    <p>Пока нет сессий.</p>
+    {% endif %}
+</section>
+{% endblock %}
