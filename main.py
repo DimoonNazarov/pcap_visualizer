@@ -7,7 +7,7 @@ from fastapi import FastAPI, Request, UploadFile, File, HTTPException
 from fastapi.responses import HTMLResponse, FileResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
-from services.extractor2 import extract_http_pages_from_pcap
+from services.extractor_with_replacer_html_links import extract_http_pages_from_pcap
 from services.pdf import html_to_pdf_bytes
 
 BASE_DIR = Path(__file__).parent.resolve()

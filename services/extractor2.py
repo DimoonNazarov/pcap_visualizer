@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-ИСПРАВЛЕННАЯ ВЕРСИЯ с правильной заменой ссылок
+ПОЛНОСТЬЮ ИСПРАВЛЕННАЯ ВЕРСИЯ с заменой ссылок в HTML и CSS
 Основные изменения:
-1. Сохранение ВСЕХ ресурсов (CSS, JS, изображения)
-2. Расширенный URL mapping с информацией о типе контента
-3. Нормализация URL (убирает ?page_id=62 и т.п.)
+1. Полная обработка всех HTML тегов с URL
+2. Замена url() в CSS файлах
+3. Замена inline стилей в HTML
 4. Правильное вычисление относительных путей
+5. Обработка CSS внутри <style> тегов
 """
 
 import os
@@ -24,14 +25,12 @@ import dpkt
 
 try:
     import brotli
-
     _HAS_BROTLI = True
 except:
     _HAS_BROTLI = False
 
 try:
     from bs4 import BeautifulSoup
-
     _HAS_BS4 = True
 except:
     _HAS_BS4 = False
@@ -274,7 +273,7 @@ def _http_streams_from_pcap(pcap_path: str, http_ports=(80, 8080, 8000, 8888)):
     return flows_out
 
 
-# ========== КЛЮЧЕВЫЕ ИСПРАВЛЕНИЯ ==========
+# ========== ИСПРАВЛЕННЫЕ ФУНКЦИИ ==========
 
 def normalize_url(url: str) -> str:
     """Убирает query и fragment для поиска в маппинге"""
@@ -343,8 +342,128 @@ def build_url_mapping(requests, responses, base_host):
     return url_map
 
 
-def replace_links_to_local(html_content: bytes, url_map, current_url: str, current_page_dir: str):
-    """ИСПРАВЛЕННАЯ замена ссылок"""
+def _compute_relative_path(from_file: str, to_file: str) -> str:
+    """
+    ИСПРАВЛЕННОЕ вычисление относительного пути
+    from_file: page_001/index.html
+    to_file: page_001/image_1.jpg -> image_1.jpg
+    to_file: page_002/style_1.css -> ../page_002/style_1.css
+    """
+    from_path = Path(from_file).parent  # page_001
+    to_path = Path(to_file)
+    
+    try:
+        # Пытаемся вычислить относительный путь
+        rel_path = os.path.relpath(to_path, from_path)
+        return rel_path.replace('\\', '/')  # Windows -> Unix paths
+    except ValueError:
+        # Если не получается (разные диски на Windows), возвращаем абсолютный
+        return str(to_path).replace('\\', '/')
+
+
+def _resolve_and_map_url(url: str, base_url: str, url_map: dict, current_file_path: str) -> Optional[str]:
+    """
+    ИСПРАВЛЕННАЯ функция резолва URL
+    current_file_path: полный путь типа page_001/index.html
+    """
+    if not url or not url.strip():
+        return None
+    url = url.strip()
+    
+    # Игнорируем специальные протоколы
+    if url.startswith(('#', 'javascript:', 'mailto:', 'tel:', 'data:', 'blob:')):
+        return None
+
+    # Абсолютный URL
+    absolute_url = urljoin(base_url, url)
+    normalized = normalize_url(absolute_url)
+
+    if normalized in url_map:
+        target_path = url_map[normalized]['local_path']
+        
+        # ИСПРАВЛЕНО: передаем полный путь файла, а не только директорию
+        relative_path = _compute_relative_path(current_file_path, target_path)
+
+        # Сохраняем query параметры
+        parsed_original = urlparse(url)
+        if parsed_original.query:
+            relative_path = f"{relative_path}?{parsed_original.query}"
+        
+        # Сохраняем fragment (якорь)
+        if parsed_original.fragment:
+            relative_path = f"{relative_path}#{parsed_original.fragment}"
+
+        logger.debug(f"Mapped: {url} -> {relative_path}")
+        return relative_path
+
+    logger.debug(f"NOT FOUND: {normalized}")
+    return None
+
+
+def replace_css_urls(css_content: bytes, base_url: str, url_map: dict, current_file_path: str) -> bytes:
+    """
+    НОВАЯ функция: замена url() в CSS
+    Обрабатывает:
+    - url('...')
+    - url("...")
+    - url(...)
+    - @import url(...)
+    - @import '...'
+    """
+    try:
+        try:
+            css_text = css_content.decode('utf-8')
+        except:
+            css_text = css_content.decode('latin-1', errors='ignore')
+
+        # Паттерн для поиска всех url() в CSS
+        # Ищет: url('...'), url("..."), url(...), @import '...', @import "..."
+        url_pattern = re.compile(
+            r'''
+            (?:url\s*\(\s*['""]?|@import\s+['""])  # url( или @import с кавычками
+            ([^'""()\s]+?)                          # захват URL
+            ['""]?\s*\)                             # закрывающая скобка
+            ''',
+            re.VERBOSE | re.IGNORECASE
+        )
+        
+        def replace_url(match):
+            original_url = match.group(1)
+            
+            # Пропускаем data: URLs и абсолютные http(s):
+            if original_url.startswith(('data:', 'http://', 'https://', '//')):
+                return match.group(0)
+            
+            new_url = _resolve_and_map_url(original_url, base_url, url_map, current_file_path)
+            
+            if new_url:
+                # Сохраняем формат оригинала (с кавычками или без)
+                if match.group(0).startswith('@import'):
+                    return f"@import '{new_url}'"
+                else:
+                    return f"url('{new_url}')"
+            
+            return match.group(0)
+
+        # Заменяем все найденные URL
+        modified_css = url_pattern.sub(replace_url, css_text)
+        
+        return modified_css.encode('utf-8')
+        
+    except Exception as e:
+        logger.error(f"CSS URL replacement error: {e}")
+        return css_content
+
+
+def replace_links_to_local(html_content: bytes, url_map: dict, current_url: str, current_file_path: str) -> bytes:
+    """
+    ПОЛНОСТЬЮ ПЕРЕРАБОТАННАЯ замена ссылок в HTML
+    Обрабатывает:
+    - Все стандартные теги с URL
+    - Inline стили
+    - <style> блоки
+    - Дополнительные атрибуты (poster, data, srcset и т.д.)
+    """
     try:
         try:
             html_text = html_content.decode('utf-8')
@@ -356,75 +475,156 @@ def replace_links_to_local(html_content: bytes, url_map, current_url: str, curre
 
         soup = BeautifulSoup(html_text, 'html.parser')
 
+        # === 1. СТАНДАРТНЫЕ ТЕГИ С ОДНИМ URL ===
+        
+        # Ссылки
         for tag in soup.find_all('a', href=True):
-            new_url = _resolve_and_map_url(tag['href'], current_url, url_map, current_page_dir)
+            new_url = _resolve_and_map_url(tag['href'], current_url, url_map, current_file_path)
             if new_url:
                 tag['href'] = new_url
 
+        # Изображения
         for tag in soup.find_all('img', src=True):
-            new_url = _resolve_and_map_url(tag['src'], current_url, url_map, current_page_dir)
+            new_url = _resolve_and_map_url(tag['src'], current_url, url_map, current_file_path)
             if new_url:
                 tag['src'] = new_url
 
+        # CSS файлы
         for tag in soup.find_all('link', href=True):
-            new_url = _resolve_and_map_url(tag['href'], current_url, url_map, current_page_dir)
+            new_url = _resolve_and_map_url(tag['href'], current_url, url_map, current_file_path)
             if new_url:
                 tag['href'] = new_url
 
+        # JavaScript файлы
         for tag in soup.find_all('script', src=True):
-            new_url = _resolve_and_map_url(tag['src'], current_url, url_map, current_page_dir)
+            new_url = _resolve_and_map_url(tag['src'], current_url, url_map, current_file_path)
             if new_url:
                 tag['src'] = new_url
+
+        # === 2. МУЛЬТИМЕДИА ТЕГИ ===
+        
+        # Video
+        for tag in soup.find_all('video', src=True):
+            new_url = _resolve_and_map_url(tag['src'], current_url, url_map, current_file_path)
+            if new_url:
+                tag['src'] = new_url
+        
+        # Audio
+        for tag in soup.find_all('audio', src=True):
+            new_url = _resolve_and_map_url(tag['src'], current_url, url_map, current_file_path)
+            if new_url:
+                tag['src'] = new_url
+        
+        # Source (внутри video/audio)
+        for tag in soup.find_all('source', src=True):
+            new_url = _resolve_and_map_url(tag['src'], current_url, url_map, current_file_path)
+            if new_url:
+                tag['src'] = new_url
+        
+        # Track (субтитры)
+        for tag in soup.find_all('track', src=True):
+            new_url = _resolve_and_map_url(tag['src'], current_url, url_map, current_file_path)
+            if new_url:
+                tag['src'] = new_url
+
+        # === 3. ДРУГИЕ ТЕГИ ===
+        
+        # Iframe
+        for tag in soup.find_all('iframe', src=True):
+            new_url = _resolve_and_map_url(tag['src'], current_url, url_map, current_file_path)
+            if new_url:
+                tag['src'] = new_url
+        
+        # Embed
+        for tag in soup.find_all('embed', src=True):
+            new_url = _resolve_and_map_url(tag['src'], current_url, url_map, current_file_path)
+            if new_url:
+                tag['src'] = new_url
+        
+        # Object
+        for tag in soup.find_all('object', data=True):
+            new_url = _resolve_and_map_url(tag['data'], current_url, url_map, current_file_path)
+            if new_url:
+                tag['data'] = new_url
+        
+        # Video poster
+        for tag in soup.find_all('video', poster=True):
+            new_url = _resolve_and_map_url(tag['poster'], current_url, url_map, current_file_path)
+            if new_url:
+                tag['poster'] = new_url
+        
+        # Form action
+        for tag in soup.find_all('form', action=True):
+            new_url = _resolve_and_map_url(tag['action'], current_url, url_map, current_file_path)
+            if new_url:
+                tag['action'] = new_url
+        
+        # Base href
+        for tag in soup.find_all('base', href=True):
+            new_url = _resolve_and_map_url(tag['href'], current_url, url_map, current_file_path)
+            if new_url:
+                tag['href'] = new_url
+
+        # === 4. SRCSET (responsive images) ===
+        for tag in soup.find_all('img', srcset=True):
+            srcset = tag['srcset']
+            new_srcset_parts = []
+            
+            # srcset format: "url1 1x, url2 2x" or "url1 100w, url2 200w"
+            for part in srcset.split(','):
+                part = part.strip()
+                if not part:
+                    continue
+                
+                # Разделяем URL и дескриптор (1x, 2x, 100w и т.д.)
+                tokens = part.split()
+                if tokens:
+                    url = tokens[0]
+                    descriptor = ' '.join(tokens[1:]) if len(tokens) > 1 else ''
+                    
+                    new_url = _resolve_and_map_url(url, current_url, url_map, current_file_path)
+                    if new_url:
+                        new_srcset_parts.append(f"{new_url} {descriptor}".strip())
+                    else:
+                        new_srcset_parts.append(part)
+            
+            if new_srcset_parts:
+                tag['srcset'] = ', '.join(new_srcset_parts)
+
+        # === 5. INLINE STYLES ===
+        for tag in soup.find_all(style=True):
+            style_content = tag['style']
+            
+            # Ищем url() в inline стилях
+            url_pattern = re.compile(r'url\s*\(\s*[\'"]?([^\'"()]+)[\'"]?\s*\)', re.IGNORECASE)
+            
+            def replace_inline_url(match):
+                original_url = match.group(1)
+                if original_url.startswith(('data:', 'http://', 'https://')):
+                    return match.group(0)
+                
+                new_url = _resolve_and_map_url(original_url, current_url, url_map, current_file_path)
+                return f"url('{new_url}')" if new_url else match.group(0)
+            
+            modified_style = url_pattern.sub(replace_inline_url, style_content)
+            tag['style'] = modified_style
+
+        # === 6. <STYLE> БЛОКИ ===
+        for style_tag in soup.find_all('style'):
+            if style_tag.string:
+                css_content = style_tag.string.encode('utf-8')
+                modified_css = replace_css_urls(css_content, current_url, url_map, current_file_path)
+                style_tag.string = modified_css.decode('utf-8')
 
         return str(soup).encode('utf-8')
+        
     except Exception as e:
         logger.error(f"Link replacement error: {e}")
         return html_content
 
 
-def _resolve_and_map_url(url: str, base_url: str, url_map, current_page_dir: str):
-    """ИСПРАВЛЕННАЯ функция резолва"""
-    if not url or not url.strip():
-        return None
-    url = url.strip()
-    if url.startswith(('#', 'javascript:', 'mailto:', 'tel:', 'data:')):
-        return None
-
-    absolute_url = urljoin(base_url, url)
-    normalized = normalize_url(absolute_url)
-
-    if normalized in url_map:
-        target_path = url_map[normalized]['local_path']
-        relative_path = _compute_relative_path(current_page_dir, target_path)
-
-        # Сохраняем query параметры
-        parsed_original = urlparse(url)
-        if parsed_original.query:
-            relative_path = f"{relative_path}?{parsed_original.query}"
-
-        return relative_path
-
-    logger.debug(f"NOT FOUND: {normalized}")
-    return None
-
-
-def _compute_relative_path(from_dir: str, to_path: str) -> str:
-    """Вычисляет относительный путь"""
-    from_parts = Path(from_dir).parts
-    to_parts = Path(to_path).parts
-
-    if not from_parts:
-        return to_path
-
-    if from_parts and to_parts and from_parts[0] == to_parts[0]:
-        return '/'.join(to_parts[1:]) if len(to_parts) > 1 else to_parts[0]
-
-    ups = '../' * len(from_parts)
-    return ups + to_path
-
-
 def extract_http_pages_from_pcap(pcap_path: str, output_dir: str, replace_links: bool = True):
-    """ИСПРАВЛЕННАЯ главная функция"""
+    """ОБНОВЛЕННАЯ главная функция с обработкой CSS"""
     base = Path(output_dir)
     base.mkdir(parents=True, exist_ok=True)
     saved_pages = []
@@ -501,17 +701,38 @@ def extract_http_pages_from_pcap(pcap_path: str, output_dir: str, replace_links:
             file_path = base / local_path
 
             if ext == 'html':
+                # Обработка HTML
                 processed_html = process_nextjs_html(body)
                 if replace_links:
-                    processed_html = replace_links_to_local(processed_html, url_map, full_url, page_dir)
+                    processed_html = replace_links_to_local(
+                        processed_html, 
+                        url_map, 
+                        full_url, 
+                        local_path  # ИСПРАВЛЕНО: передаем полный путь файла
+                    )
                 with open(file_path, "wb") as f:
                     f.write(processed_html)
                 saved_pages.append(file_path)
-                logger.info(f"  Страница: {file_path}")
+                logger.info(f"  HTML: {file_path}")
 
+                # Metadata
                 with open(base / page_dir / "metadata.txt", 'w', encoding='utf-8') as f:
                     f.write(f"URL: {full_url}\nNormalized: {normalized}\nDirectory: {page_dir}\n")
+                    
+            elif ext == 'css' and replace_links:
+                # НОВОЕ: Обработка CSS с заменой url()
+                processed_css = replace_css_urls(
+                    body,
+                    full_url,
+                    url_map,
+                    local_path  # ИСПРАВЛЕНО: передаем полный путь файла
+                )
+                with open(file_path, "wb") as f:
+                    f.write(processed_css)
+                logger.info(f"  CSS: {file_path}")
+                
             else:
+                # Остальные файлы без изменений
                 with open(file_path, "wb") as f:
                     f.write(body)
                 logger.info(f"  Ресурс: {file_path}")
@@ -526,7 +747,7 @@ def extract_http_pages_from_pcap(pcap_path: str, output_dir: str, replace_links:
 if __name__ == '__main__':
     import argparse
 
-    parser = argparse.ArgumentParser(description="HTTP из PCAP с ИСПРАВЛЕННОЙ заменой ссылок")
+    parser = argparse.ArgumentParser(description="HTTP из PCAP с ПОЛНОЙ заменой ссылок в HTML и CSS")
     parser.add_argument('pcap', help='Путь к pcap')
     parser.add_argument('-o', '--out', default='extracted_pages', help='Папка вывода')
     parser.add_argument('--no-replace-links', action='store_true', help='Без замены ссылок')
