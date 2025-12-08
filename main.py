@@ -7,8 +7,9 @@ from fastapi import FastAPI, Request, UploadFile, File, HTTPException
 from fastapi.responses import HTMLResponse, FileResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
-from services.extractor_with_replacer_html_links import extract_http_pages_from_pcap
-from services.pdf import html_to_pdf_bytes
+from services.extractor3 import extract_http_pages_from_pcap
+from services.print_to_pdf import print_to_pdf_from_html_with_base
+
 
 BASE_DIR = Path(__file__).parent.resolve()
 DATA_DIR = BASE_DIR / "data"
@@ -199,33 +200,43 @@ async def open_in_browser(session_id: str):
         webbrowser.open_new_tab(f"http://127.0.0.1:8000/view/{session_id}/{page_folder}")
 
     return RedirectResponse(url=f"/session/{session_id}", status_code=303)
+from fastapi import HTTPException, Response
+from pathlib import Path
+from services.print_to_pdf import print_to_pdf_from_html_with_base
 
 
 @app.get("/pdf/{session_id}/{page_dir}")
 async def page_to_pdf(session_id: str, page_dir: str):
-    """Конвертация страницы в PDF"""
-    page_path = SESSIONS_DIR / session_id / page_dir / 'index.html'
-    if not page_path.exists():
-        raise HTTPException(status_code=404, detail="Page not found")
+    """Генерация PDF из локальной HTML-страницы полностью оффлайн."""
+
+    base_path = SESSIONS_DIR / session_id / page_dir
+    html_path = base_path / "index.html"
+
+    # Проверяем существование HTML
+    if not html_path.exists():
+        raise HTTPException(status_code=404, detail="HTML page not found")
 
     try:
-        with open(page_path, "rb") as f:
-            html_bytes = f.read()
-
-        # base_url указывает на директорию со страницей
-        base_url = f"http://127.0.0.1:8000/view/{session_id}/{page_dir}/"
-
-        pdf_bytes = html_to_pdf_bytes(html_bytes, base_url=base_url)
+        # Конвертация HTML -> PDF
+        pdf_bytes = print_to_pdf_from_html_with_base(
+            html_path=str(html_path),
+            base_dir=str(base_path),
+            output_path=None
+        )
 
         return Response(
-            pdf_bytes,
+            content=pdf_bytes,
             media_type="application/pdf",
             headers={
                 "Content-Disposition": f"attachment; filename={page_dir}.pdf"
             }
         )
+
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Error generating PDF: {str(e)}")
+        raise HTTPException(
+            status_code=500,
+            detail=f"Error generating PDF: {e}"
+        )
 
 
 @app.post("/session/{session_id}/delete")
