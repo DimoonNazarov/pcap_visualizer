@@ -1,11 +1,53 @@
 {% extends "base.html" %}
 {% block content %}
+
+{% if https_support %}
+<div style="background: #d4edda; padding: 10px; margin-bottom: 15px; border-radius: 4px;">
+    ✅ <strong>HTTPS поддержка доступна</strong> - можете загрузить SSL keylog файл для расшифровки HTTPS
+</div>
+{% else %}
+<div style="background: #fff3cd; padding: 10px; margin-bottom: 15px; border-radius: 4px;">
+    ⚠️ <strong>HTTPS поддержка недоступна</strong> - установите pyshark и tshark для расшифровки HTTPS трафика
+</div>
+{% endif %}
+
 <section>
     <h2>Загрузить PCAP</h2>
     <form action="/upload" method="post" enctype="multipart/form-data">
-        <input type="file" name="file" accept=".pcap,.pcapng" required />
+        <div style="margin-bottom: 10px;">
+            <label for="pcap-file"><strong>PCAP файл:</strong> <span style="color: red;">*</span></label><br>
+            <input type="file" id="pcap-file" name="file" accept=".pcap,.pcapng" required />
+        </div>
+
+        <div style="margin-bottom: 10px;">
+            <label for="keylog-file"><strong>SSL Keylog файл:</strong> (опционально, для HTTPS)</label><br>
+            <input type="file" id="keylog-file" name="keylog" accept=".txt,.log" />
+            <br><small style="color: #666;">Без keylog файла будет извлечён только HTTP трафик</small>
+        </div>
+
         <button type="submit">Открыть</button>
     </form>
+
+    <details style="margin-top: 15px;">
+        <summary style="cursor: pointer; color: #007bff;"><strong>📖 Как получить SSL keylog файл?</strong></summary>
+        <div style="margin-top: 10px; padding: 10px; background: #f8f9fa; border-radius: 4px;">
+            <h4>Chrome/Chromium:</h4>
+            <pre style="background: #fff; padding: 8px; overflow-x: auto;">export SSLKEYLOGFILE=~/sslkeylog.txt
+chrome</pre>
+
+            <h4>Firefox:</h4>
+            <ol>
+                <li>Открыть <code>about:config</code></li>
+                <li>Создать параметр: <code>security.tls.keylog_file</code></li>
+                <li>Указать путь к файлу</li>
+            </ol>
+
+            <h4>Python requests:</h4>
+            <pre style="background: #fff; padding: 8px;">import os
+os.environ['SSLKEYLOGFILE'] = 'sslkeylog.txt'
+import requests</pre>
+        </div>
+    </details>
 </section>
 
 <!-- Добавить эту секцию для удаления всех сессий -->

@@ -1,14 +1,28 @@
 import shutil
 import uuid
 import webbrowser
+import logging
 from pathlib import Path
-from typing import List
+from typing import List, Optional
 from fastapi import FastAPI, Request, UploadFile, File, HTTPException
 from fastapi.responses import HTMLResponse, FileResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from services.extractor3 import extract_http_pages_from_pcap
 from services.print_to_pdf import print_to_pdf_from_html_with_base
+
+# Попытка импорта HTTPS декриптора
+try:
+    from services.https_decryptor import (
+        extract_http_and_https_from_pcap,
+        validate_keylog_file,
+        check_tshark_available
+    )
+    HTTPS_SUPPORT_AVAILABLE = True
+except ImportError:
+    HTTPS_SUPPORT_AVAILABLE = False
+
+logger = logging.getLogger(__name__)
 
 
 BASE_DIR = Path(__file__).parent.resolve()
@@ -38,12 +52,27 @@ def list_sessions() -> List[str]:
 @app.get("/", response_class=HTMLResponse)
 async def index(request: Request):
     """Главная страница"""
-    return templates.TemplateResponse("index.html", {"request": request, "sessions": list_sessions()})
+    https_available = HTTPS_SUPPORT_AVAILABLE and check_tshark_available()
+    return templates.TemplateResponse("index.html", {
+        "request": request,
+        "sessions": list_sessions(),
+        "https_support": https_available
+    })
 
 
 @app.post("/upload", response_class=RedirectResponse)
-async def upload_pcap(file: UploadFile = File(...)):
-    """Загрузка и обработка PCAP файла"""
+async def upload_pcap(
+    file: UploadFile = File(...),
+    keylog: Optional[UploadFile] = File(None)
+):
+    """
+    Загрузка и обработка PCAP файла
+
+    Логика работы:
+    - Если keylog не предоставлен → извлекается только HTTP
+    - Если keylog невалидный → извлекается только HTTP
+    - Если keylog валидный → извлекается HTTP + HTTPS
+    """
     # Создаем сессию
     session_id = uuid.uuid4().hex
     session_dir = SESSIONS_DIR / session_id
@@ -55,12 +84,39 @@ async def upload_pcap(file: UploadFile = File(...)):
         with open(pcap_path, "wb") as f:
             f.write(await file.read())
 
+        # Обработка keylog файла (если предоставлен)
+        keylog_path = None
+        if keylog and HTTPS_SUPPORT_AVAILABLE:
+            temp_keylog = session_dir / "sslkeylog.txt"
+            with open(temp_keylog, "wb") as f:
+                f.write(await keylog.read())
+
+            # Валидация keylog
+            if validate_keylog_file(str(temp_keylog)):
+                keylog_path = str(temp_keylog)
+                logger.info("Valid SSL keylog file provided, will extract HTTPS")
+            else:
+                logger.warning("Invalid or empty SSL keylog file, will extract HTTP only")
+                temp_keylog.unlink()  # Удаляем невалидный файл
+
         # Извлекаем страницы
-        pages = extract_http_pages_from_pcap(str(pcap_path), str(session_dir))
+        if keylog_path and HTTPS_SUPPORT_AVAILABLE:
+            # HTTP + HTTPS
+            pages = extract_http_and_https_from_pcap(
+                str(pcap_path),
+                str(session_dir),
+                keylog_path=keylog_path
+            )
+        else:
+            # Только HTTP
+            pages = extract_http_pages_from_pcap(str(pcap_path), str(session_dir))
 
         if not pages:
-            raise HTTPException(status_code=400, detail="No HTTP pages found in PCAP")
+            raise HTTPException(status_code=400, detail="No HTTP/HTTPS pages found in PCAP")
 
+    except HTTPException:
+        shutil.rmtree(session_dir, ignore_errors=True)
+        raise
     except Exception as e:
         # Очистка при ошибке
         shutil.rmtree(session_dir, ignore_errors=True)
