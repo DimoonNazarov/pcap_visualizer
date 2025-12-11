@@ -11,7 +11,6 @@ from fastapi.templating import Jinja2Templates
 from services.extractor3 import extract_http_pages_from_pcap
 from services.print_to_pdf import print_to_pdf_from_html_with_base
 
-# Попытка импорта HTTPS декриптора
 try:
     from services.https_decryptor import (
         extract_http_and_https_from_pcap,

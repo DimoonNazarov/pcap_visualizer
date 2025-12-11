@@ -49,6 +49,10 @@ http://info.cern.ch
 https://httpbin.org/html
 https://www.w3.org
 http://neverssl.com
+
+
+https://barnaul126.gosuslugi.ru/
+https://barnaul.org/
 ```
 
 ❌ **Плохие примеры** (не генерируют HTML или генерируют только API запросы):
