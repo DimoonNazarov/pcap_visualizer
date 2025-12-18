@@ -239,25 +239,25 @@ async def serve_asset_legacy(session_id: str, page_dir: str, asset_path: str):
 
 # ========== ОСТАЛЬНЫЕ ЭНДПОИНТЫ ==========
 
-@app.post("/open-in-browser/{session_id}")
-async def open_in_browser(session_id: str):
-    """Открывает все страницы в браузере (локальная разработка)"""
-    session_dir = SESSIONS_DIR / session_id
-    if not session_dir.exists():
-        raise HTTPException(status_code=404, detail="Session not found")
+# @app.post("/open-in-browser/{session_id}")
+# async def open_in_browser(session_id: str):
+#     """Открывает все страницы в браузере (локальная разработка)"""
+#     session_dir = SESSIONS_DIR / session_id
+#     if not session_dir.exists():
+#         raise HTTPException(status_code=404, detail="Session not found")
 
-    pages = sorted([
-        p.name for p in session_dir.iterdir()
-        if p.is_dir() and (p / 'index.html').exists()
-    ])
+#     pages = sorted([
+#         p.name for p in session_dir.iterdir()
+#         if p.is_dir() and (p / 'index.html').exists()
+#     ])
 
-    for page_folder in pages:
-        webbrowser.open_new_tab(f"http://127.0.0.1:8000/view/{session_id}/{page_folder}")
+#     for page_folder in pages:
+#         webbrowser.open_new_tab(f"http://127.0.0.1:8000/view/{session_id}/{page_folder}")
 
-    return RedirectResponse(url=f"/session/{session_id}", status_code=303)
-from fastapi import HTTPException, Response
-from pathlib import Path
-from services.print_to_pdf import print_to_pdf_from_html_with_base
+#     return RedirectResponse(url=f"/session/{session_id}", status_code=303)
+# from fastapi import HTTPException, Response
+# from pathlib import Path
+# from services.print_to_pdf import print_to_pdf_from_html_with_base
 
 
 @app.get("/pdf/{session_id}/{page_dir}")
@@ -320,72 +320,72 @@ async def delete_all_sessions():
         raise HTTPException(status_code=500, detail=f"Error deleting sessions: {str(e)}")
 
 
-# ========== ДОПОЛНИТЕЛЬНЫЕ ПОЛЕЗНЫЕ ЭНДПОИНТЫ ==========
+# # ========== ДОПОЛНИТЕЛЬНЫЕ ПОЛЕЗНЫЕ ЭНДПОИНТЫ ==========
 
-@app.get("/api/session/{session_id}/info")
-async def session_info(session_id: str):
-    """API: Информация о сессии"""
-    session_dir = SESSIONS_DIR / session_id
-    if not session_dir.exists():
-        raise HTTPException(status_code=404, detail="Session not found")
+# @app.get("/api/session/{session_id}/info")
+# async def session_info(session_id: str):
+#     """API: Информация о сессии"""
+#     session_dir = SESSIONS_DIR / session_id
+#     if not session_dir.exists():
+#         raise HTTPException(status_code=404, detail="Session not found")
 
-    pages = []
-    for page_dir in sorted([p for p in session_dir.iterdir() if p.is_dir()]):
-        index_path = page_dir / 'index.html'
-        if index_path.exists():
-            # Читаем metadata если есть
-            metadata_path = page_dir / 'metadata.txt'
-            metadata = {}
-            if metadata_path.exists():
-                try:
-                    with open(metadata_path, 'r', encoding='utf-8') as f:
-                        for line in f:
-                            if ':' in line:
-                                key, value = line.split(':', 1)
-                                metadata[key.strip()] = value.strip()
-                except:
-                    pass
+#     pages = []
+#     for page_dir in sorted([p for p in session_dir.iterdir() if p.is_dir()]):
+#         index_path = page_dir / 'index.html'
+#         if index_path.exists():
+#             # Читаем metadata если есть
+#             metadata_path = page_dir / 'metadata.txt'
+#             metadata = {}
+#             if metadata_path.exists():
+#                 try:
+#                     with open(metadata_path, 'r', encoding='utf-8') as f:
+#                         for line in f:
+#                             if ':' in line:
+#                                 key, value = line.split(':', 1)
+#                                 metadata[key.strip()] = value.strip()
+#                 except:
+#                     pass
 
-            pages.append({
-                'dir': page_dir.name,
-                'url': metadata.get('URL', ''),
-                'size': index_path.stat().st_size
-            })
+#             pages.append({
+#                 'dir': page_dir.name,
+#                 'url': metadata.get('URL', ''),
+#                 'size': index_path.stat().st_size
+#             })
 
-    return {
-        'session_id': session_id,
-        'pages_count': len(pages),
-        'pages': pages
-    }
+#     return {
+#         'session_id': session_id,
+#         'pages_count': len(pages),
+#         'pages': pages
+#     }
 
 
-@app.get("/download/{session_id}")
-async def download_session(session_id: str):
-    """Скачать всю сессию как ZIP"""
-    import zipfile
-    import io
+# @app.get("/download/{session_id}")
+# async def download_session(session_id: str):
+#     """Скачать всю сессию как ZIP"""
+#     import zipfile
+#     import io
 
-    session_dir = SESSIONS_DIR / session_id
-    if not session_dir.exists():
-        raise HTTPException(status_code=404, detail="Session not found")
+#     session_dir = SESSIONS_DIR / session_id
+#     if not session_dir.exists():
+#         raise HTTPException(status_code=404, detail="Session not found")
 
-    # Создаем ZIP в памяти
-    zip_buffer = io.BytesIO()
-    with zipfile.ZipFile(zip_buffer, 'w', zipfile.ZIP_DEFLATED) as zip_file:
-        for file_path in session_dir.rglob('*'):
-            if file_path.is_file():
-                arcname = file_path.relative_to(session_dir)
-                zip_file.write(file_path, arcname)
+#     # Создаем ZIP в памяти
+#     zip_buffer = io.BytesIO()
+#     with zipfile.ZipFile(zip_buffer, 'w', zipfile.ZIP_DEFLATED) as zip_file:
+#         for file_path in session_dir.rglob('*'):
+#             if file_path.is_file():
+#                 arcname = file_path.relative_to(session_dir)
+#                 zip_file.write(file_path, arcname)
 
-    zip_buffer.seek(0)
+#     zip_buffer.seek(0)
 
-    return Response(
-        zip_buffer.getvalue(),
-        media_type="application/zip",
-        headers={
-            "Content-Disposition": f"attachment; filename=session_{session_id}.zip"
-        }
-    )
+#     return Response(
+#         zip_buffer.getvalue(),
+#         media_type="application/zip",
+#         headers={
+#             "Content-Disposition": f"attachment; filename=session_{session_id}.zip"
+#         }
+#     )
 
 
 if __name__ == "__main__":

@@ -1,0 +1,24 @@
+version: '3.8'
+
+services:
+  pcap-visualizer:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: pcap-visualizer
+    ports:
+      - "8000:8000"
+    volumes:
+      # Монтируем папку с сессиями для сохранения данных
+      - ./data/sessions:/app/data/sessions
+      # Монтируем статические файлы (опционально)
+      - ./static:/app/static
+      # Монтируем шаблоны (опционально)
+      - ./templates:/app/templates
+    environment:
+      - PYTHONUNBUFFERED=1
+    restart: unless-stopped
+    # Для отладки можно раскомментировать и смонтировать весь проект
+    # volumes:
+    #   - .:/app
+    # command: uvicorn main:app --host 0.0.0.0 --port 8000 --reload

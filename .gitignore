@@ -4,3 +4,4 @@ __pycache__
 sessions
 data
 .vscode
+workspace.code-workspace

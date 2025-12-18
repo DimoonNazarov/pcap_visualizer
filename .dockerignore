@@ -15,7 +15,21 @@ build
 *.pcap
 *.pcapng
 sessions/*
+data/sessions/*
 venv
+.venv
 env
 .env
 *.log
+*.md
+README.md
+HTTPS_SETUP.md
+CAPTURE_GUIDE.md
+Dockerfile
+.dockerignore
+quick_check.sh
+diagnose_pcap.py
+workspace.code-workspace
+
+# Важно: НЕ исключаем python_packages - они нужны для Docker
+# python_packages/
