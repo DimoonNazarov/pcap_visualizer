@@ -301,60 +301,41 @@ def extract_https_pages_from_pcap(
 
                         logger.info(f"  Copied {len(resource_mapping)} resources to {page_dir}")
 
-                        # Заменяем ссылки в HTML на локальные пути
+                        # Заменяем ссылки в HTML на локальные пути используя общий модуль
                         try:
-                            from bs4 import BeautifulSoup
-                            from urllib.parse import urlparse
+                            from services.link_replacer import (
+                                build_simple_url_map_from_files,
+                                replace_links_in_html
+                            )
 
                             with open(html_dest, 'rb') as f:
                                 html_content = f.read()
 
-                            soup = BeautifulSoup(html_content, 'html.parser')
+                            # Строим URL маппинг из resource_mapping
+                            url_map = build_simple_url_map_from_files(resource_mapping, domain)
 
-                            # Счётчик замен
-                            replacements = 0
+                            # Определяем базовый URL страницы
+                            base_url = f"https://{domain}/"
 
-                            # Заменяем src атрибуты (img, script, iframe, etc.)
-                            for tag in soup.find_all(src=True):
-                                original_src = tag['src']
+                            # Путь к текущему HTML файлу относительно output_dir
+                            html_relative_path = f"{page_dir}/index.html"
 
-                                # Пытаемся найти соответствующий ресурс
-                                # Проверяем по имени файла из URL
-                                if original_src:
-                                    # Извлекаем имя файла из URL
-                                    parsed = urlparse(original_src)
-                                    filename = parsed.path.split('/')[-1] if parsed.path else ''
-
-                                    # Ищем в маппинге
-                                    for orig_name, local_path in resource_mapping.items():
-                                        if filename and filename in orig_name:
-                                            tag['src'] = local_path
-                                            replacements += 1
-                                            break
-
-                            # Заменяем href атрибуты (link для CSS, a для ссылок)
-                            for tag in soup.find_all(href=True):
-                                original_href = tag['href']
-
-                                # Обрабатываем только CSS и ресурсы, не ссылки на другие страницы
-                                if tag.name == 'link':
-                                    parsed = urlparse(original_href)
-                                    filename = parsed.path.split('/')[-1] if parsed.path else ''
-
-                                    for orig_name, local_path in resource_mapping.items():
-                                        if filename and filename in orig_name:
-                                            tag['href'] = local_path
-                                            replacements += 1
-                                            break
+                            # Применяем универсальную замену ссылок
+                            modified_html = replace_links_in_html(
+                                html_content,
+                                base_url,
+                                url_map,
+                                html_relative_path
+                            )
 
                             # Сохраняем изменённый HTML
                             with open(html_dest, 'wb') as f:
-                                f.write(soup.encode('utf-8'))
+                                f.write(modified_html)
 
-                            logger.info(f"  Replaced {replacements} resource links in HTML")
+                            logger.info(f"  Applied comprehensive link replacement in HTML")
 
-                        except ImportError:
-                            logger.warning("BeautifulSoup not available, skipping link replacement")
+                        except ImportError as ie:
+                            logger.warning(f"Failed to import link_replacer: {ie}, skipping link replacement")
                         except Exception as e:
                             logger.warning(f"Failed to replace links in HTML: {e}")
 

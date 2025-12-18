@@ -8,6 +8,15 @@ from pathlib import Path
 from typing import List, Tuple, Dict, Optional, Any
 from collections import defaultdict, namedtuple
 from urllib.parse import urljoin, urlparse, urlunparse
+from services.link_replacer import (
+    replace_links_in_html,
+    replace_css_urls
+)
+
+# Для совместимости с существующим кодом
+def replace_links_to_local(html_content: bytes, url_map: dict, current_url: str, current_file_path: str) -> bytes:
+    """Обертка для обратной совместимости - вызывает replace_links_in_html"""
+    return replace_links_in_html(html_content, current_url, url_map, current_file_path)
 
 import dpkt
 
@@ -293,12 +302,14 @@ def normalize_url(url: str) -> str:
 
 def build_url_mapping(requests, responses, base_host):
     """
-    НОВАЯ ВЕРСИЯ: использует доменные имена вместо page_001
+    НОВАЯ ВЕРСИЯ: использует хеш URL для имен папок страниц
+    Каждая страница (HTML) получает свою папку с именем по хешу URL
     """
+    import hashlib
+
     url_map = {}
-    domain_html_counters = defaultdict(int)  # Счетчик HTML страниц для каждого домена
-    domain_resource_counters = defaultdict(lambda: defaultdict(int))  # Счетчики ресурсов по типам
-    domain_usage_counter = defaultdict(int)  # Счетчик использования домена для уникальных папок
+    page_dirs_used = {}  # Словарь для отслеживания использованных хешей -> URL
+    page_resource_counters = defaultdict(lambda: defaultdict(int))  # Счетчики ресурсов для каждой страницы
 
     for req, resp in zip(requests, responses):
         if not req or not resp:
@@ -318,34 +329,39 @@ def build_url_mapping(requests, responses, base_host):
         content_type = resp_headers.get('content-type', '')
         ext = _extension_for_content_type(content_type)
 
-        # Получаем чистое доменное имя
+        # Получаем доменное имя для метаданных
         domain = sanitize_domain_name(host)
 
-        # Для первого использования домена или добавляем суффикс
-        if domain not in domain_usage_counter:
-            domain_usage_counter[domain] = 1
-            page_dir = domain
-        else:
-            domain_usage_counter[domain] += 1
-            # Добавляем суффикс только если домен уже использовался
-            # page_dir = f"{domain}_{domain_usage_counter[domain]}"
-            page_dir = domain  # Используем одну папку для всего домена
-
         if ext == 'html':
-            domain_html_counters[domain] += 1
-            html_num = domain_html_counters[domain]
+            # Для HTML страницы создаем уникальную папку по хешу URL
+            url_hash = hashlib.md5(normalized.encode('utf-8')).hexdigest()[:12]
+            page_dir = f"page_{url_hash}"
 
-            # Первая HTML страница - index.html, остальные - page_2.html, page_3.html и т.д.
-            if html_num == 1:
-                local_path = f"{page_dir}/index.html"
-            else:
-                local_path = f"{page_dir}/page_{html_num}.html"
+            # Сохраняем соответствие хеш -> URL
+            page_dirs_used[page_dir] = normalized
 
+            # HTML всегда index.html внутри папки
+            local_path = f"{page_dir}/index.html"
             is_page = True
         else:
-            # Ресурсы группируются по типам
-            domain_resource_counters[domain][ext] += 1
-            res_num = domain_resource_counters[domain][ext]
+            # Ресурсы: пытаемся найти HTML страницу, к которой они относятся
+            # Для этого ищем последнюю созданную HTML страницу того же домена
+            page_dir = None
+
+            # Ищем HTML страницу с тем же доменом в уже созданных маппингах
+            for existing_url, existing_info in url_map.items():
+                if existing_info['is_page'] and existing_info['domain'] == domain:
+                    page_dir = existing_info['page_dir']
+                    break
+
+            # Если не нашли подходящую HTML страницу, создаем общую папку для ресурсов домена
+            if not page_dir:
+                domain_hash = hashlib.md5(domain.encode('utf-8')).hexdigest()[:12]
+                page_dir = f"resources_{domain_hash}"
+
+            # Ресурсы группируются по типам внутри папки страницы
+            page_resource_counters[page_dir][ext] += 1
+            res_num = page_resource_counters[page_dir][ext]
 
             if ext in ('jpg', 'jpeg', 'png', 'gif', 'webp', 'svg', 'ico'):
                 local_path = f"{page_dir}/image_{res_num}.{ext}"
@@ -375,243 +391,12 @@ def build_url_mapping(requests, responses, base_host):
     return url_map
 
 
-def _compute_relative_path(from_file: str, to_file: str) -> str:
-    """
-    Вычисление относительного пути
-    from_file: example.com/index.html
-    to_file: example.com/image_1.jpg -> image_1.jpg
-    to_file: cdn.example.com/style_1.css -> ../cdn.example.com/style_1.css
-    """
-    from_path = Path(from_file).parent
-    to_path = Path(to_file)
-
-    try:
-        rel_path = os.path.relpath(to_path, from_path)
-        return rel_path.replace('\\', '/')
-    except ValueError:
-        return str(to_path).replace('\\', '/')
-
-
-def _resolve_and_map_url(url: str, base_url: str, url_map: dict, current_file_path: str) -> Optional[str]:
-    """Резолв URL с учетом доменных папок"""
-    if not url or not url.strip():
-        return None
-    url = url.strip()
-
-    if url.startswith(('#', 'javascript:', 'mailto:', 'tel:', 'data:', 'blob:')):
-        return None
-
-    absolute_url = urljoin(base_url, url)
-    normalized = normalize_url(absolute_url)
-
-    if normalized in url_map:
-        target_path = url_map[normalized]['local_path']
-        relative_path = _compute_relative_path(current_file_path, target_path)
-
-        parsed_original = urlparse(url)
-        if parsed_original.query:
-            relative_path = f"{relative_path}?{parsed_original.query}"
-
-        if parsed_original.fragment:
-            relative_path = f"{relative_path}#{parsed_original.fragment}"
-
-        logger.debug(f"Mapped: {url} -> {relative_path}")
-        return relative_path
-
-    logger.debug(f"NOT FOUND: {normalized}")
-    return None
-
-
-def replace_css_urls(css_content: bytes, base_url: str, url_map: dict, current_file_path: str) -> bytes:
-    """Замена url() в CSS"""
-    try:
-        try:
-            css_text = css_content.decode('utf-8')
-        except:
-            css_text = css_content.decode('latin-1', errors='ignore')
-
-        url_pattern = re.compile(
-            r'''
-            (?:url\s*\(\s*['""]?|@import\s+['""])
-            ([^'""()\s]+?)
-            ['""]?\s*\)
-            ''',
-            re.VERBOSE | re.IGNORECASE
-        )
-
-        def replace_url(match):
-            original_url = match.group(1)
-
-            if original_url.startswith(('data:', 'http://', 'https://', '//')):
-                return match.group(0)
-
-            new_url = _resolve_and_map_url(original_url, base_url, url_map, current_file_path)
-
-            if new_url:
-                if match.group(0).startswith('@import'):
-                    return f"@import '{new_url}'"
-                else:
-                    return f"url('{new_url}')"
-
-            return match.group(0)
-
-        modified_css = url_pattern.sub(replace_url, css_text)
-        return modified_css.encode('utf-8')
-
-    except Exception as e:
-        logger.error(f"CSS URL replacement error: {e}")
-        return css_content
-
-
-def replace_links_to_local(html_content: bytes, url_map: dict, current_url: str, current_file_path: str) -> bytes:
-    """Замена ссылок в HTML"""
-    try:
-        try:
-            html_text = html_content.decode('utf-8')
-        except:
-            html_text = html_content.decode('latin-1', errors='ignore')
-
-        if not _HAS_BS4:
-            return html_text.encode('utf-8')
-
-        soup = BeautifulSoup(html_text, 'html.parser')
-
-        # Ссылки
-        for tag in soup.find_all('a', href=True):
-            new_url = _resolve_and_map_url(tag['href'], current_url, url_map, current_file_path)
-            if new_url:
-                tag['href'] = new_url
-
-        # Изображения
-        for tag in soup.find_all('img', src=True):
-            new_url = _resolve_and_map_url(tag['src'], current_url, url_map, current_file_path)
-            if new_url:
-                tag['src'] = new_url
-
-        # CSS файлы
-        for tag in soup.find_all('link', href=True):
-            new_url = _resolve_and_map_url(tag['href'], current_url, url_map, current_file_path)
-            if new_url:
-                tag['href'] = new_url
-
-        # JavaScript файлы
-        for tag in soup.find_all('script', src=True):
-            new_url = _resolve_and_map_url(tag['src'], current_url, url_map, current_file_path)
-            if new_url:
-                tag['src'] = new_url
-
-        # Video
-        for tag in soup.find_all('video', src=True):
-            new_url = _resolve_and_map_url(tag['src'], current_url, url_map, current_file_path)
-            if new_url:
-                tag['src'] = new_url
-
-        # Audio
-        for tag in soup.find_all('audio', src=True):
-            new_url = _resolve_and_map_url(tag['src'], current_url, url_map, current_file_path)
-            if new_url:
-                tag['src'] = new_url
-
-        # Source
-        for tag in soup.find_all('source', src=True):
-            new_url = _resolve_and_map_url(tag['src'], current_url, url_map, current_file_path)
-            if new_url:
-                tag['src'] = new_url
-
-        # Track
-        for tag in soup.find_all('track', src=True):
-            new_url = _resolve_and_map_url(tag['src'], current_url, url_map, current_file_path)
-            if new_url:
-                tag['src'] = new_url
-
-        # Iframe
-        for tag in soup.find_all('iframe', src=True):
-            new_url = _resolve_and_map_url(tag['src'], current_url, url_map, current_file_path)
-            if new_url:
-                tag['src'] = new_url
-
-        # Embed
-        for tag in soup.find_all('embed', src=True):
-            new_url = _resolve_and_map_url(tag['src'], current_url, url_map, current_file_path)
-            if new_url:
-                tag['src'] = new_url
-
-        # Object
-        for tag in soup.find_all('object', data=True):
-            new_url = _resolve_and_map_url(tag['data'], current_url, url_map, current_file_path)
-            if new_url:
-                tag['data'] = new_url
-
-        # Video poster
-        for tag in soup.find_all('video', poster=True):
-            new_url = _resolve_and_map_url(tag['poster'], current_url, url_map, current_file_path)
-            if new_url:
-                tag['poster'] = new_url
-
-        # Form action
-        for tag in soup.find_all('form', action=True):
-            new_url = _resolve_and_map_url(tag['action'], current_url, url_map, current_file_path)
-            if new_url:
-                tag['action'] = new_url
-
-        # Base href
-        for tag in soup.find_all('base', href=True):
-            new_url = _resolve_and_map_url(tag['href'], current_url, url_map, current_file_path)
-            if new_url:
-                tag['href'] = new_url
-
-        # SRCSET
-        for tag in soup.find_all('img', srcset=True):
-            srcset = tag['srcset']
-            new_srcset_parts = []
-
-            for part in srcset.split(','):
-                part = part.strip()
-                if not part:
-                    continue
-
-                tokens = part.split()
-                if tokens:
-                    url = tokens[0]
-                    descriptor = ' '.join(tokens[1:]) if len(tokens) > 1 else ''
-
-                    new_url = _resolve_and_map_url(url, current_url, url_map, current_file_path)
-                    if new_url:
-                        new_srcset_parts.append(f"{new_url} {descriptor}".strip())
-                    else:
-                        new_srcset_parts.append(part)
-
-            if new_srcset_parts:
-                tag['srcset'] = ', '.join(new_srcset_parts)
-
-        # Inline styles
-        for tag in soup.find_all(style=True):
-            style_content = tag['style']
-            url_pattern = re.compile(r'url\s*\(\s*[\'"]?([^\'"()]+)[\'"]?\s*\)', re.IGNORECASE)
-
-            def replace_inline_url(match):
-                original_url = match.group(1)
-                if original_url.startswith(('data:', 'http://', 'https://')):
-                    return match.group(0)
-
-                new_url = _resolve_and_map_url(original_url, current_url, url_map, current_file_path)
-                return f"url('{new_url}')" if new_url else match.group(0)
-
-            modified_style = url_pattern.sub(replace_inline_url, style_content)
-            tag['style'] = modified_style
-
-        # <style> блоки
-        for style_tag in soup.find_all('style'):
-            if style_tag.string:
-                css_content = style_tag.string.encode('utf-8')
-                modified_css = replace_css_urls(css_content, current_url, url_map, current_file_path)
-                style_tag.string = modified_css.decode('utf-8')
-
-        return str(soup).encode('utf-8')
-
-    except Exception as e:
-        logger.error(f"Link replacement error: {e}")
-        return html_content
+# УСТАРЕВШИЕ ФУНКЦИИ - перенесены в services/link_replacer.py
+# Оставлены здесь для обратной совместимости, но теперь импортируются из link_replacer
+# def _compute_relative_path(...) -> см. link_replacer.compute_relative_path
+# def _resolve_and_map_url(...) -> см. link_replacer.resolve_and_map_url
+# def replace_css_urls(...) -> импортируется из link_replacer
+# def replace_links_to_local(...) -> импортируется из link_replacer как replace_links_in_html
 
 
 def extract_http_pages_from_pcap(pcap_path: str, output_dir: str, replace_links: bool = True):
@@ -652,20 +437,20 @@ def extract_http_pages_from_pcap(pcap_path: str, output_dir: str, replace_links:
             except Exception as e:
                 logger.error(f"Pair error: {e}")
 
-    logger.info("Построение URL mapping с доменными именами...")
+    logger.info("Построение URL mapping с хешированием...")
     base_host = all_requests[0].get('headers', {}).get('host', 'localhost') if all_requests else 'localhost'
     url_map = build_url_mapping(all_requests, all_responses, base_host)
     logger.info(f"URL mapping: {len(url_map)} записей")
 
     # Сохраняем маппинг
     with open(base / 'url_mapping.txt', 'w', encoding='utf-8') as f:
-        f.write("URL -> Local Path Mapping (Domain-based)\n" + "=" * 80 + "\n\n")
+        f.write("URL -> Local Path Mapping (Hash-based)\n" + "=" * 80 + "\n\n")
         for norm_url, info in sorted(url_map.items()):
             f.write(
-                f"{norm_url}\n  -> {info['local_path']}\n  Domain: {info['domain']}\n  Type: {info['content_type']}\n\n")
+                f"{norm_url}\n  -> {info['local_path']}\n  Page Dir: {info['page_dir']}\n  Domain: {info['domain']}\n  Type: {info['content_type']}\n\n")
 
     # Сохраняем ресурсы
-    logger.info("Сохранение ресурсов в доменные папки...")
+    logger.info("Сохранение ресурсов в папки по хешам URL...")
     for pair_data in all_pairs:
         try:
             req = pair_data['req']
@@ -731,7 +516,7 @@ def extract_http_pages_from_pcap(pcap_path: str, output_dir: str, replace_links:
             logger.error(f"Save error: {e}")
 
     logger.info(f"\nСтраниц: {len(saved_pages)}, Всего ресурсов: {len(all_pairs)}")
-    logger.info(f"Структура: папки названы по доменам (например, {base_host}/)")
+    logger.info(f"Структура: каждая страница в папке page_<hash>")
     return saved_pages
 
 
